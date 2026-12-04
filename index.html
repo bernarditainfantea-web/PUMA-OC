@@ -644,12 +644,13 @@ function facturacionMes(){
   const {filas,Lall,pr,ocList}=R;
   const precioOc=new Map(Lall.map(l=>[[l.cliente,l.oc,l.sku,l.talla].join("|"),l.precio]));
   const pEnv=r=>precioOc.get([r.cliente,r.oc,r.sku,r.talla].join("|"))||r.precio||pr(r.sku,r.talla,0);
-  const X={sug:{q:0,m:0},oc:{q:0,m:0},fac:{q:0,m:0},ocDespues:0};
+  const X={sug:{q:0,m:0},oc:{q:0,m:0},fac:{q:0,m:0},ocDespues:0,sugBruto:0,sugConOc:0,ocMes:0,ocAnt:0,nAnt:0};
   for(const s of sugeridos()){ const f=String(s.c.fecha||""); if(f<ini||f>fin) continue;
-    for(const l of s.L){ if(l.fuera) continue; const q=Math.max(0,l.sug-l.oc); X.sug.q+=q; X.sug.m+=q*l.precio; } }
+    for(const l of s.L){ if(l.fuera) continue; const q=Math.max(0,l.sug-l.oc); X.sug.q+=q; X.sug.m+=q*l.precio; X.sugBruto+=l.sug; X.sugConOc+=l.sug-q; } }
   for(const o of ocList){ if(o.cerrada) continue;
     if(o.vence&&o.vence>fin){X.ocDespues++; continue;}
-    for(const l of o.L){ const q=l.ocQ-l.ent; X.oc.q+=q; X.oc.m+=q*l.precio; } }
+    let p=0; for(const l of o.L){ const q=l.ocQ-l.ent; p+=q; X.oc.q+=q; X.oc.m+=q*l.precio; }
+    if(String(o.fecha||"")>=ini) X.ocMes+=p; else if(p>0){X.ocAnt+=p; X.nAnt++;} }
   for(const r of filas.desp){ if((F.cliente&&r.cliente!==F.cliente)||!(r.fecha>=ini&&r.fecha<=fin)) continue; X.fac.q+=r.q; X.fac.m+=r.q*pEnv(r); }
   const total={q:X.sug.q+X.oc.q+X.fac.q, m:X.sug.m+X.oc.m+X.fac.m};
   return {X,total,ini};
@@ -660,8 +661,8 @@ function vFacturacionMes(){
   return `<section class="panel" aria-label="Proyección del mes">
     <div class="panel-h"><h2>Proyección de ${esc(mesLbl(ini.slice(0,7)))}</h2></div>
     <div class="kpis">
-      ${tile("En sugerido",X.sug,"sugeridos del mes, sin lo que ya tiene OC")}
-      ${tile("En OC",X.oc,"falta facturar"+(X.ocDespues?` · ${X.ocDespues} OC${X.ocDespues===1?"":"s"} que vence${X.ocDespues===1?"":"n"} después no se cuenta${X.ocDespues===1?"":"n"}`:""))}
+      ${tile("En sugerido",X.sug,`${fmtN(X.sugBruto)} sugeridas este mes − ${fmtN(X.sugConOc)} que ya tienen OC`)}
+      ${tile("En OC",X.oc,`falta facturar: ${fmtN(X.ocMes)} uds de OCs de este mes + ${fmtN(X.ocAnt)} de ${X.nAnt} OC${X.nAnt===1?"":"s"} de meses anteriores`+(X.nAnt?` <button class="btn small-btn" data-tab="ocs">Ver OCs</button>`:"")+(X.ocDespues?` · no cuenta ${X.ocDespues} OC${X.ocDespues===1?"":"s"} que vence${X.ocDespues===1?"":"n"} después`:""))}
       ${tile("Facturado",X.fac,"facturado este mes")}
       ${tile("Total proyectado",total,"suma de los tres")}
     </div>
