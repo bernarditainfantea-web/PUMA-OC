@@ -244,7 +244,7 @@ const fdate=d=>d?String(d).slice(8,10)+"-"+String(d).slice(5,7)+"-"+String(d).sl
 
 /* ---------- Estado ---------- */
 const S={
-  db:null, dbOk:false, cargas:[], partes:{}, ncs:[], config:{umbral:90}, estadoOc:{},
+  db:null, dbOk:false, cargas:[], partes:{}, ncs:[], config:{umbral:90}, ajFac:{}, ajFacEdit:false, estadoOc:{},
   filtros:{cliente:"",oc:"",q:"",soloCerradas:false},
   tab:"resumen", det:{ocs:null,sugeridos:null}, sort:{k:"fr",dir:1}, abiertos:new Set(), verTodas:false,
   ocEstado:"", ocSoloPend:false, ncEstado:"",
@@ -650,8 +650,25 @@ function facturacionMes(){
   for(const o of ocList){ if(o.cerrada) continue; const f=String(o.fecha||""); if(f<ini||f>fin) continue;
     X.nMes++; for(const l of o.L){ const q=l.ocQ-l.ent; X.oc.q+=q; X.oc.m+=q*l.precio; } }
   for(const r of filas.desp){ if((F.cliente&&r.cliente!==F.cliente)||!(r.fecha>=ini&&r.fecha<=fin)) continue; X.fac.q+=r.q; X.fac.m+=r.q*pEnv(r); }
+  // Facturado a mano: monto del mes sin OC identificada. No tiene cliente, por eso solo suma sin filtro de cliente.
+  const aj=S.ajFac[ini.slice(0,7)]; X.aj=aj&&+aj.monto>0?{monto:+aj.monto,nota:aj.nota||""}:null;
+  if(X.aj&&!F.cliente) X.fac.m+=X.aj.monto;
   const total={q:X.sug.q+X.oc.q+X.fac.q, m:X.sug.m+X.oc.m+X.fac.m};
   return {X,total,ini};
+}
+function vAjFac(mes,aj){
+  if(S.rol==="lector"||esDemo()) return aj?`<p class="muted small" style="margin-top:8px">Facturado a mano: ${fmt$(aj.monto)}${aj.nota?" · "+esc(aj.nota):""}</p>`:"";
+  if(!S.ajFacEdit) return `<div class="formrow" style="margin-top:10px"><button class="btn small-btn" data-act="ajfac-abrir">${aj?`Facturado a mano: ${fmt$(aj.monto)}${aj.nota?" · "+esc(aj.nota):""} · Cambiar`:"Agregar facturado sin OC (a mano)"}</button></div>`;
+  return `<div class="formrow" style="margin-top:10px">
+    <div class="field"><span class="label">Facturado sin OC en ${esc(mesLbl(mes))} ($)</span><input class="tin" id="ajMonto" inputmode="numeric" value="${aj?aj.monto:""}" placeholder="33000000" style="width:160px"></div>
+    <div class="field"><span class="label">Nota</span><input class="tin" id="ajNota" value="${esc(aj?aj.nota:"")}" placeholder="De dónde sale" style="width:260px"></div>
+    <button class="btn primary" data-act="ajfac-guardar">Guardar</button><button class="btn" data-act="ajfac-cerrar">Cancelar</button>
+    <span class="muted small">Déjalo vacío o en 0 para quitarlo.</span></div>`;
+}
+async function ajFacGuardar(){
+  const mes=rangoPreset("mes")[0].slice(0,7), monto=Math.round(+String($("#ajMonto").value).replace(/[^\d]/g,"")||0), nota=$("#ajNota").value.trim();
+  const v={...S.ajFac}; if(monto>0) v[mes]={monto,nota,por:S.email,fecha:hoy()}; else delete v[mes];
+  try{ await API.setAjFac(v); S.ajFac=v; S.ajFacEdit=false; render(); }catch(e){ alertaGlobal(errTxt(e)); }
 }
 function vFacturacionMes(){
   const {X,total,ini}=facturacionMes();
@@ -661,9 +678,10 @@ function vFacturacionMes(){
     <div class="kpis">
       ${tile("En sugerido",X.sug,`${fmtN(X.sugBruto)} sugeridas este mes − ${fmtN(X.sugConOc)} que ya tienen OC`)}
       ${tile("En OC",X.oc,`falta facturar de ${X.nMes} OC${X.nMes===1?"":"s"} emitida${X.nMes===1?"":"s"} este mes`)}
-      ${tile("Facturado",X.fac,"facturado este mes")}
+      ${tile("Facturado",X.fac,X.aj?(S.filtros.cliente?`no incluye ${fmt$(X.aj.monto)} ingresado a mano (no tiene cliente)`:`incluye ${fmt$(X.aj.monto)} ingresado a mano, sin OC`):"facturado este mes")}
       ${tile("Total proyectado",total,"suma de los tres")}
     </div>
+    ${vAjFac(ini.slice(0,7),X.aj)}
   </section>`;
 }
 function vResumen(){
@@ -1388,6 +1406,9 @@ document.addEventListener("click",async e=>{
   if(a==="lote-pl-evento"){const c=R.cargas.find(x=>x.id===t.dataset.k); loteNuevo("packing",{sugScope:c.id,cliente:c.cliente||(c.clientes||[])[0]||""}); render();}
   if(a==="lote-desp-evento"){const c=R.cargas.find(x=>x.id===t.dataset.k); loteNuevo("despacho",{sugScope:c.id,cliente:c.cliente||(c.clientes||[])[0]||""}); render();}
   if(a==="lote-guardar") loteGuardar();
+  if(a==="ajfac-abrir"){S.ajFacEdit=true; render(); $("#ajMonto")?.focus(); return;}
+  if(a==="ajfac-cerrar"){S.ajFacEdit=false; render(); return;}
+  if(a==="ajfac-guardar"){ajFacGuardar(); return;}
   if(a==="volver-sug"){if(S.lote&&S.lote.editando!=null) S.up=S.upGuardado||S.up; S.det.sugeridos=null; S.lote=null; render();}
   if(a==="nc-nueva"){ncNueva({cliente:S.filtros.cliente}); render();}
   if(a==="nc-desde-sug"){const c=R.cargas.find(x=>x.id===t.dataset.k); ncNueva({cliente:c.cliente||(c.clientes||[])[0]||"",sugId:c.id}); render();}
@@ -1485,6 +1506,7 @@ const API={
   async setSugeridoOc(ids,sugId){ chk(await sb.from("cargas").update({sugerido_id:sugId||null}).in("id",ids)); },
   async borrarCarga(id){ chk(await sb.from("cargas").delete().eq("id",id)); delete S.partes[id]; },
   async setEstadoOc(cliente,oc,cerrada){ chk(await sb.from("estado_oc").upsert({cliente,oc,cerrada,actualizado:new Date().toISOString()})); },
+  async setAjFac(v){ chk(await sb.from("config").upsert({clave:"ajustes_facturado",valor:v})); },
   async setConfig(v){ chk(await sb.from("config").upsert({clave:"general",valor:v})); },
   async guardarNc(id,doc){ const {creado,...d}=doc; d.fecha=d.fecha||null; if(id) chk(await sb.from("notas_credito").update(d).eq("id",id)); else chk(await sb.from("notas_credito").insert(d)); },
   async actualizarNc(id,patch){ chk(await sb.from("notas_credito").update(patch).eq("id",id)); },
@@ -1495,11 +1517,12 @@ async function recargar(){
   if(recargando) return recargando;
   recargando=(async()=>{
     try{
-      const [cargas,ncs,est,cfg]=await Promise.all([
+      const [cargas,ncs,est,cfg,aj]=await Promise.all([
         todas(()=>sb.from("cargas").select("*").order("creado")),
         todas(()=>sb.from("notas_credito").select("*").order("fecha")),
         todas(()=>sb.from("estado_oc").select("*")),
-        sb.from("config").select("*").eq("clave","general").maybeSingle().then(chk)]);
+        sb.from("config").select("*").eq("clave","general").maybeSingle().then(chk),
+        sb.from("config").select("*").eq("clave","ajustes_facturado").maybeSingle().then(chk)]);
       const nuevas=cargas.map(c=>c.id).filter(id=>!S.partes[id]);
       for(let i=0;i<nuevas.length;i+=50){
         const ids=nuevas.slice(i,i+50);
@@ -1512,6 +1535,7 @@ async function recargar(){
       S.ncs=ncs.map(n=>({...n,monto:+n.monto,fecha:n.fecha||""}));
       const m={}; for(const e of est) m[ocKey(e.cliente,e.oc)]=e.cerrada; S.estadoOc=m;
       if(cfg&&cfg.valor&&cfg.valor.umbral) S.config.umbral=cfg.valor.umbral;
+      S.ajFac=(aj&&aj.valor)||{};
       S.errDb=null;
     }catch(e){ S.errDb=errTxt(e); }
     recargando=null; render();
