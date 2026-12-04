@@ -239,7 +239,7 @@ const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&
 const fmtN=n=>Math.round(n||0).toLocaleString("es-CL");
 const fmt$=n=>(n<0?"−$":"$")+Math.round(Math.abs(n||0)).toLocaleString("es-CL");
 const pct=(x,d=1)=>x==null||!isFinite(x)?"—":(x*100).toFixed(d).replace(".",",")+"%";
-const hoy=()=>new Date().toISOString().slice(0,10);
+const hoy=()=>{const d=new Date(); d.setMinutes(d.getMinutes()-d.getTimezoneOffset()); return d.toISOString().slice(0,10);};
 const fdate=d=>d?String(d).slice(8,10)+"-"+String(d).slice(5,7)+"-"+String(d).slice(0,4):"—";
 
 /* ---------- Estado ---------- */
@@ -248,7 +248,7 @@ const S={
   filtros:{cliente:"",oc:"",q:"",soloCerradas:false},
   tab:"resumen", det:{ocs:null,sugeridos:null}, sort:{k:"fr",dir:1}, abiertos:new Set(), verTodas:false,
   ocEstado:"", ocSoloPend:false, ncEstado:"",
-  dash:{desde:"",hasta:"",pre:"todo"}, up:null, ncForm:null, lote:null, armado:null, downloads:true, rol:null, email:"", errDb:null
+  dash:null, up:null, ncForm:null, lote:null, armado:null, downloads:true, rol:null, email:"", errDb:null
 };
 try{let t=localStorage.getItem("fr_tab"); if(t==="oc") t="ocs"; if(t==="cargas") t="sugeridos"; if(t) S.tab=t;}catch(e){}
 
@@ -592,6 +592,7 @@ function rangoPreset(k){
   return ["",""];
 }
 function datosDash(){
+  if(!S.dash){const [d,h]=rangoPreset("mes"); S.dash={desde:d,hasta:h,pre:"mes"};}
   const {filas,Lall,pr}=R, F=S.filtros, {desde,hasta}=S.dash;
   const enR=f=>(!desde||(f&&f>=desde))&&(!hasta||(f&&f<=hasta)), inC=r=>!F.cliente||r.cliente===F.cliente;
   const precioOc=new Map(Lall.map(l=>[[l.cliente,l.oc,l.sku,l.talla].join("|"),l.precio]));
@@ -633,13 +634,63 @@ function vDashboard(){
     </tbody></table></div>`:`<div class="muted small">No hay documentos en este período.</div>`}
   </section>`;
 }
+/* ---------- Facturación del mes, sin duplicar ----------
+   Cada unidad se cuenta una sola vez, en la etapa más avanzada a la que llegó:
+   facturado > despacho creado sin facturar > OC pendiente (sin despacho creado) > sugerido sin OC.
+   Un sugerido que ya tiene OC no suma: solo cuenta lo que el cliente aún no pidió. */
+function facturacionMes(){
+  const [ini,fin]=rangoPreset("mes"), F=S.filtros;
+  const {filas,Lall,pr,ocList}=R;
+  const precioOc=new Map(Lall.map(l=>[[l.cliente,l.oc,l.sku,l.talla].join("|"),l.precio]));
+  const pEnv=r=>precioOc.get([r.cliente,r.oc,r.sku,r.talla].join("|"))||r.precio||pr(r.sku,r.talla,0);
+  const z=()=>({q:0,m:0,n:new Set()});
+  const X={fac:z(),cre:z(),ocMes:z(),ocSinF:z(),ocDesp:z(),sug:z()};
+  for(const r of filas.desp){ if((F.cliente&&r.cliente!==F.cliente)||!(r.fecha>=ini&&r.fecha<=fin)) continue; X.fac.q+=r.q; X.fac.m+=r.q*pEnv(r); X.fac.n.add(r.carga); }
+  for(const o of ocList){ if(o.cerrada) continue;
+    const dest=!o.vence?X.ocSinF:o.vence<=fin?X.ocMes:X.ocDesp;
+    for(const l of o.L){
+      const cre=Math.max(0,Math.min(l.pack,l.ocQ)-l.ent); // lo creado por sobre la OC no se cuenta como venta esperada
+      if(cre>0){X.cre.q+=cre; X.cre.m+=cre*l.precio; X.cre.n.add(o.key);}
+      const pend=Math.max(0,l.ocQ-Math.max(l.pack,l.desp));
+      if(pend>0){dest.q+=pend; dest.m+=pend*l.precio; dest.n.add(o.key);}
+    }
+  }
+  const desdeSug=rangoPreset("mesant")[0];
+  for(const s of sugeridos()){ if(String(s.c.fecha||"")<desdeSug) continue;
+    for(const l of s.L){ if(l.fuera) continue; const q=Math.max(0,l.sug-l.oc); if(q>0){X.sug.q+=q; X.sug.m+=q*l.precio; X.sug.n.add(s.c.id);} } }
+  const total={q:X.fac.q+X.cre.q+X.ocMes.q+X.ocSinF.q, m:X.fac.m+X.cre.m+X.ocMes.m+X.ocSinF.m};
+  return {X,total,ini,fin,desdeSug};
+}
+function vFacturacionMes(){
+  const {X,total,ini,desdeSug}=facturacionMes();
+  const row=(lbl,x,nota,suma)=>`<tr${suma?"":' class="muted"'}><td>${lbl}${nota?`<div class="small muted">${nota}</div>`:""}</td><td class="num r">${x.q?fmtN(x.q):"—"}</td><td class="num r">${x.m?fmt$(x.m):"—"}</td><td class="r small">${suma?"suma":"no suma"}</td></tr>`;
+  const nOc=(x,t)=>[x.n.size?`${x.n.size} OC${x.n.size===1?"":"s"}`:"",t].filter(Boolean).join(" · ");
+  return `<section class="panel" aria-label="Facturación del mes">
+    <div class="panel-h"><h2>Facturación de ${esc(mesLbl(ini.slice(0,7)))}</h2></div>
+    <div class="kpis">
+      <div class="kpi"><span class="label">Total esperado del mes</span><span class="v">${total.m?fmt$(total.m):"—"}</span><span class="v2">${fmtN(total.q)} uds</span><span class="d">facturado + lo que debería facturarse antes de fin de mes</span></div>
+      <div class="kpi"><span class="label">Ya facturado</span><span class="v">${X.fac.m?fmt$(X.fac.m):"—"}</span><span class="v2">${fmtN(X.fac.q)} uds</span><span class="d">${total.m?pct(X.fac.m/total.m,0)+" del total esperado":""}</span></div>
+      <div class="kpi"><span class="label">Por facturar</span><span class="v">${total.m-X.fac.m?fmt$(total.m-X.fac.m):"—"}</span><span class="v2">${fmtN(total.q-X.fac.q)} uds</span><span class="d">creado sin facturar + OCs que vencen este mes</span></div>
+    </div>
+    <div class="tablewrap" style="margin-top:12px"><table><thead><tr><th>Etapa (cada unidad cuenta una vez)</th><th class="r">Uds</th><th class="r">Monto</th><th class="r">Total</th></tr></thead><tbody>
+      ${row("Facturado este mes",X.fac,"despachos facturados con fecha de este mes",true)}
+      ${row("Despacho creado, sin facturar",X.cre,nOc(X.cre,"ya preparado, falta la factura"),true)}
+      ${row("OC pendiente que vence este mes o está atrasada",X.ocMes,nOc(X.ocMes,"sin despacho creado aún"),true)}
+      ${row("OC pendiente sin fecha límite",X.ocSinF,nOc(X.ocSinF,X.ocSinF.q?"ponle fecha límite para ubicarla en el mes correcto":""),true)}
+      ${row("OC pendiente que vence después",X.ocDesp,nOc(X.ocDesp,"se espera para meses siguientes"),false)}
+      ${row("Sugerido aún sin OC",X.sug,`lo sugerido que el cliente todavía no pide (sugeridos desde ${fdate(desdeSug)}); es potencial, no venta`,false)}
+    </tbody></table></div>
+    <p class="how" style="margin-top:8px">Montos a precio de OC. Las OCs marcadas como cerradas no suman lo que les falta. Un sugerido que ya tiene OC solo cuenta por lo que falta pedir, así no se duplica con la OC.</p>
+  </section>`;
+}
 function vResumen(){
   const {T,A,u,skuList}=R;
-  if(!R.L.length) return vDashboard()+`<div class="panel empty" style="margin-top:16px">${R.pendientes.size?`Hay ${R.pendientes.size} OC cargada${R.pendientes.size>1?"s":""} sin nada facturado. Carga sus despachos facturados desde el detalle de cada OC para medir el fill rate.`:`No hay órdenes de compra para este filtro. Crea un sugerido y carga sus OCs para empezar a medir.`}</div>`;
+  if(!R.L.length) return vFacturacionMes()+vDashboard()+`<div class="panel empty" style="margin-top:16px">${R.pendientes.size?`Hay ${R.pendientes.size} OC cargada${R.pendientes.size>1?"s":""} sin nada facturado. Carga sus despachos facturados desde el detalle de cada OC para medir el fill rate.`:`No hay órdenes de compra para este filtro. Crea un sugerido y carga sus OCs para empezar a medir.`}</div>`;
   const kp=(lbl,v,cls,d)=>`<div class="kpi"><span class="label">${lbl}</span><span class="v ${cls}">${v}</span><span class="d">${d}</span></div>`;
   const al=S.verTodas?A:A.slice(0,10);
   const worst=skuList.filter(o=>o.ocQ).sort((a,b)=>a.fr-b.fr||b.falta-a.falta).slice(0,8);
   return `<div style="display:grid;gap:16px">
+  ${vFacturacionMes()}
   ${vDashboard()}
   <h2 style="margin:8px 0 -6px">Fill rate de las OCs con facturación</h2>
   <div class="kpis">
