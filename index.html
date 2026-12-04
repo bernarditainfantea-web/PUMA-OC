@@ -1255,6 +1255,10 @@ function vLote(){
   const filas=L.items.map((it,i)=>{
     const b=it.err?{filas:[],errores:[it.err]}:construir(it);
     if(!it.err&&esEnvio(L.tipo)&&!L.oc&&it.map.oc<0) b.errores.unshift("Este archivo no trae columna de N° de OC. Indícala con Ajustar, o súbelo desde la OC.");
+    const fOk=f=>/^(20\d\d)-\d\d-\d\d$/.test(f||"");
+    if(!it.err&&it.fecha&&!fOk(it.fecha)) b.errores.unshift("La fecha no es válida ("+it.fecha+"). Revísala.");
+    if(!it.err&&esOc&&it.vence&&!fOk(it.vence)) b.errores.unshift("La fecha límite no es válida ("+it.vence+"). Revísala.");
+    else if(!it.err&&esOc&&it.vence&&it.fecha&&it.vence<it.fecha) b.errores.unshift("La fecha límite es anterior a la emisión.");
     it._b=b; const ok=!b.errores.length;
     const ocCol=it.map&&it.map.oc>=0;
     const nOcs=ok?new Set(b.filas.map(f=>f[1])).size:0;
@@ -1377,11 +1381,11 @@ document.addEventListener("change",async e=>{
   if(t.id==="uSheet"){U.sheet=t.value; U.formato=null; cargarHoja(); render(); return;}
   if(t.id==="uHdr"){U.hdr=Math.max(0,(parseInt(t.value)||1)-1); aplicarHeader(); render(); return;}
   if(t.id==="dMes"){const m=t.value; if(!m){S.dash={desde:"",hasta:"",pre:"todo"};} else {const y=+m.slice(0,4), mm=+m.slice(5,7); S.dash={desde:m+"-01",hasta:new Date(Date.UTC(y,mm,0)).toISOString().slice(0,10),pre:"m:"+m};} render(); return;}
-  if(t.id==="dDesde"||t.id==="dHasta"){S.dash[t.id==="dDesde"?"desde":"hasta"]=t.value; S.dash.pre=""; render(); return;}
+  if(t.id==="dDesde"||t.id==="dHasta"){S.dash[t.id==="dDesde"?"desde":"hasta"]=t.value; S.dash.pre=""; renderFecha(t); return;}
   if(t.id==="ocSoloPend"){S.ocSoloPend=t.checked; render(); return;}
   if(t.id==="uSug"){U.sugId=t.value; render(); return;}
   if(t.id==="loteFile"&&t.files.length){loteAgregar([...t.files]); return;}
-  if(t.dataset.li&&S.lote){const [i,k]=t.dataset.li.split(":"); S.lote.items[+i][k]=t.value; render(); return;}
+  if(t.dataset.li&&S.lote){const [i,k]=t.dataset.li.split(":"); S.lote.items[+i][k]=t.value; if(t.type==="date") renderFecha(t); else render(); return;}
   if(t.dataset.ocsug!=null){const o=R.ocs.get(t.dataset.ocsug); if(o){try{await API.setSugeridoOc(o.cargaIds,t.value); await recargar();}catch(e){alertaGlobal(/sugerido_id/.test(errTxt(e))?"Falta actualizar la base de datos: corre en Supabase la línea nueva de schema.sql (sugerido_id).":errTxt(e));}} return;}
   if(t.dataset.map){const f=t.dataset.map; if(f==="talla"&&t.value==="wide"){U.wide=true; if(!U.sizeCols.length) U.sizeCols=(U.aoa[U.hdr]||[]).map((h,i)=>i).filter(i=>esTallaHeader(U.aoa[U.hdr][i]));} else {if(f==="talla") U.wide=false; U.map[f]=parseInt(t.value);} render(); return;}
   if(t.dataset.size!=null){const i=+t.dataset.size; U.sizeCols=t.checked?[...U.sizeCols,i]:U.sizeCols.filter(x=>x!==i); render(); return;}
@@ -1392,6 +1396,11 @@ document.addEventListener("change",async e=>{
   if(t.dataset.cerrar!=null){const [c,o]=t.dataset.cerrar.split("|"); const k=ocKey(c,o); S.estadoOc[k]=t.checked; render();
     if(!esDemo()){try{await API.setEstadoOc(c,o,t.checked);}catch(e){alertaGlobal(errTxt(e));}} return;}
 });
+/* Un campo de fecha dispara "change" en cada segmento que se escribe con el teclado (el año 2 → 0002, 20 → 0020…).
+   Si se redibuja ahí, el campo se recrea a mitad de la escritura y queda una fecha cualquiera.
+   Por eso se guarda el valor al tiro y se redibuja recién cuando se sale del campo. */
+function renderFecha(t){ if(document.activeElement!==t){render(); return;} if(t._pend) return; t._pend=true;
+  t.addEventListener("blur",()=>{t._pend=false; render();},{once:true}); }
 document.addEventListener("input",e=>{const t=e.target,U=S.up;
   if(t.id==="uCliente"){U.cliente=t.value; if(U.aoa) debRender();}
   if(t.id==="uOc"){U.oc=t.value; if(U.aoa) debRender();}
